@@ -9875,6 +9875,9 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
                 * ``'kerchunk_bytes'``: A `bytes` (raw unparsed JSON)
                   representation of a Kerchunk file.
 
+                * ``'zarr_store'``: A Zarr-like store (e.g.
+                  icechunk.IcechunkStore)
+
                 * ``'unknown'``: Anything else.
 
         """
@@ -9904,6 +9907,12 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
         if isinstance(dataset, bytes):
             # Can't be passed to zarr.open
             return "kerchunk_bytes"
+
+        if (
+                callable(getattr(dataset, "set_virtual_ref", None))
+                and callable(getattr(dataset, "set_virtual_refs", None))
+        ):
+            return "zarr_store"
 
         return "unknown"
 
