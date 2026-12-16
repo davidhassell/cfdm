@@ -361,6 +361,7 @@ class Constructs(Container, core_Constructs):
         }
         coordinate_keys1 = set(other._construct_dict("dimension_coordinate"))
         coordinate_keys1.update(other._construct_dict("auxiliary_coordinate"))
+        field_ancillary_keys1 = set(other._construct_dict("field_ancillary"))
 
         for cm0, cm1 in zip(
             tuple(cell_methods0.values()), tuple(cell_methods1.values())
@@ -420,10 +421,14 @@ class Constructs(Container, core_Constructs):
             cm1 = cm1.sorted(indices=indices)
             cm1.set_axes(axes0)
 
-            # Normalise cell method coordinate-valued qualifiers
-            for qualifier in ("where", "over"):
+            # Normalise construct-valued cell method qualifiers.
+            for qualifier, keys1 in (
+                ("where", coordinate_keys1),
+                ("over", coordinate_keys1),
+                ("norm", field_ancillary_keys1),
+            ):
                 key1 = cm1.get_qualifier(qualifier, None)
-                if key1 in coordinate_keys1:
+                if key1 in keys1:
                     cm1.set_qualifier(qualifier, key1_to_key0.get(key1, key1))
 
             if not cm0.equals(

@@ -170,12 +170,15 @@ class Field(
         cell_methods = self.cell_methods(todict=True)
         if cell_methods:
             coordinates = None
+            field_ancillaries = None
+            norm_cms = []
 
             x = []
             for cm in cell_methods.values():
                 cm = cm.copy()
+                method = cm.get_method(None)
 
-                # Replace domain axis construct identifers with their
+                # Replace domain axis construct identifiers with their
                 # identities
                 cm.set_axes(
                     tuple(
@@ -186,8 +189,25 @@ class Field(
                     )
                 )
 
-                # Replace coordinate construct identifers with their
-                # identities
+                qualifier = "norm"
+                key = cm.get_qualifier(qualifier, None)
+                has_norm_qualifier = key is not None
+                if has_norm_qualifier and method == "anomaly_wrt":
+                    field_ancillaries = self.field_ancillaries(
+                        todict=True, cached=field_ancillaries
+                    )
+                    if key in field_ancillaries:
+                        value = self._print_construct(
+                            key,
+                            field_ancillaries[key],
+                            self.constructs.data_axes()[key],
+                            axis_names,
+                            append_axes=False,
+                            append_data=False,
+                        )
+                        cm.set_qualifier(qualifier, f"<{value}")
+
+                # Replace coordinate construct identifiers with identities.
                 for qualifier in ("where", "over"):
                     key = cm.get_qualifier(qualifier, None)
                     if key is None:
@@ -205,11 +225,30 @@ class Field(
                             append_axes=False,
                             append_data=False,
                         )
-                        cm.set_qualifier(qualifier, value)
+                        cm.set_qualifier(qualifier, f"<{value}>")
 
-                # Now add the cell method to the output list
-                x.append(str(cm))
+                if has_norm_qualifier and method not in ("anomaly_wrt", None):
+                    # This cell method is describing a field ancillary
+                    # that is acting as an anomaly norm variable =>
+                    # Pretend that its a cell method of the field
+                    # itself so that the string doesn't look like
+                    # '...[...]', because we're going to format with
+                    # 'norm[...]' once we've parsed all of the cell
+                    # methods that apply to the same field ancillary.
+                    cm.del_qualifier("norm")
+                    norm_cms.append(str(cm))
+                else:
+                    if norm_cms:
+                        norm = " ".join(norm_cms)
+                        x[-1] += f" [{norm}]>"
 
+                        norm_cms = []
+
+                    x.append(str(cm))
+
+            if norm_cms:
+                norm = " ".join(norm_cms)
+                x[-1] += f" [{norm}]>"
             c = " ".join(x)
 
             string.append(f"Cell methods    : {c}")
@@ -1863,11 +1902,12 @@ class Field(
             string.append(q.dump(display=False, _level=_level))
             string.append("")
 
+        field_ancillaries = self.field_ancillaries(todict=True)
+
         # Cell methods
         cell_methods = self.cell_methods(todict=True)
         if cell_methods:
             coordinates = None
-
             for cm in cell_methods.values():
                 cm = cm.copy()
                 cm.set_axes(
@@ -1894,13 +1934,22 @@ class Field(
                         ).capitalize()
                         value = f"<{construct_type}: {construct_names[key]}>"
                         cm.set_qualifier(qualifier, value)
+                # Replace a field ancillary construct identifer
+                qualifier = "norm"
+                key = cm.get_qualifier(qualifier, None)
+                if key in field_ancillaries:
+                    value = f"Field Ancillary: {construct_names[key]}"
+                    if cm.get_method(None) == "anomaly_wrt":
+                        value = f"<{value}>"
+
+                    cm.set_qualifier(qualifier, value)
 
                 string.append(cm.dump(display=False, _level=_level))
 
             string.append("")
 
         # Field ancillaries
-        for cid, value in sorted(self.field_ancillaries(todict=True).items()):
+        for cid, value in sorted(field_ancillaries.items()):
             string.append(
                 value.dump(
                     data=data,

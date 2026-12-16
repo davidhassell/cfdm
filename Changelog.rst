@@ -3,6 +3,8 @@ Version NEXTVERSION
 
 **2027-??-??**
 
+* Handle cell methods that apply to norm ancillary variables
+  (https://github.com/NCAS-CMS/cfdm/issues/374)
 * Handle the more general CF cell methods convention for statistics
   applying to portions of cells
   (https://github.com/NCAS-CMS/cfdm/issues/369)

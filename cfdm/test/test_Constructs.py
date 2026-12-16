@@ -137,6 +137,31 @@ class ConstructsTest(unittest.TestCase):
         cell_method.set_qualifier("over", longitude_key)
         self.assertFalse(f.equals(g))
 
+    def test_Constructs_equals_cell_method_norm_qualifier(self):
+        """Test cell method equality for field ancillary-valued qualifiers."""
+        f = cfdm.example_field(1)
+        field_ancillary_key = f.field_ancillary(key=True)
+        cell_method_key = f.set_construct(
+            cfdm.CellMethod(
+                axes=("area",),
+                method="anomaly_wrt",
+                qualifiers={"norm": field_ancillary_key},
+            )
+        )
+
+        g = f.copy()
+        field_ancillary_axes = g.get_data_axes(field_ancillary_key)
+        cell_method = g.get_construct(cell_method_key)
+        cell_method.del_qualifier("norm")
+        field_ancillary = g.del_construct(field_ancillary_key)
+        renamed_key = "fieldancillary42"
+        g.set_construct(
+            field_ancillary, key=renamed_key, axes=field_ancillary_axes
+        )
+        cell_method.set_qualifier("norm", renamed_key)
+
+        self.assertTrue(f.equals(g))
+
     def test_Constructs_domain_axis_identity(self):
         """Test the `domain_axis_identity` Constructs method."""
         c = self.c

@@ -219,6 +219,13 @@ class CellMethodTest(unittest.TestCase):
         ):
             h.del_construct(key_y)
 
+        # Check that the climatological "within ... over ... over
+        # ... " did not get converted to construct keys, even though
+        # they had values of netCDF coordinate variable names.
+        self.assertEqual(c1.get_qualifier("within"), "ncvar_t")
+        self.assertEqual(c2.get_qualifier("over"), "ncvar_x")
+        self.assertEqual(c3.get_qualifier("over"), "ncvar_y")
+
         for cm in g.cell_methods(todict=True).values():
             if cm.get_qualifier("over", None) == key_y:
                 cm.del_qualifier("over")
@@ -230,9 +237,7 @@ class CellMethodTest(unittest.TestCase):
         """Test cell methods that reference coordinates shared by fields."""
         with netCDF4.Dataset(tmpfile1, "w") as dataset:
             dataset.createDimension("area", 2)
-            area_types = dataset.createVariable(
-                "area_types", str, ("area",)
-            )
+            area_types = dataset.createVariable("area_types", str, ("area",))
             area_types.standard_name = "area_type"
             area_types[0] = "land"
             area_types[1] = "sea"
@@ -249,6 +254,59 @@ class CellMethodTest(unittest.TestCase):
         for field in fields:
             coordinate_key = field.cell_method().get_qualifier("where")
             self.assertIn(coordinate_key, field.coordinates(todict=True))
+
+    def test_CellMethod_field_ancillaries(self):
+        """Test CellMethod with field ancillary-valued keys."""
+        f = cfdm.example_field(1)
+
+        key = f.field_ancillary(key=True)
+
+        # Set up a test cell method
+        c2 = cfdm.CellMethod(axes=("area",), method="anomaly_wrt")
+        c2.set_qualifier("norm", key)
+
+        c3 = cfdm.CellMethod(axes=("time",), method="minimum")
+        c3.set_qualifier("norm", key)
+
+        c4 = cfdm.CellMethod(axes=("time",), method="maximum")
+        c4.set_qualifier("norm", key)
+
+        f.set_construct(c2)
+        f.set_construct(c3)
+        f.set_construct(c4)
+
+        c5 = cfdm.CellMethod(axes=("time",), method="mean")
+        f.set_construct(c5)
+
+        # Write to disk and read back in
+        cfdm.write(f, tmpfile)
+        g = cfdm.read(tmpfile)[0]
+
+        key_fa = f.field_ancillary(key=True)
+
+        cms = g.cell_methods(todict=True)
+        self.assertEqual(len(cms), len(f.cell_methods()))
+        cms = tuple(cms.items())
+        cm_anomaly_wrt = cms[2][1]
+
+        # Check that the last penultimate cell method is
+        # "anomaly_wrt"
+        self.assertEqual(cm_anomaly_wrt.get_method(), "anomaly_wrt")
+
+        # Check that the last two cell methods have a "norm" equal to
+        # the field ancillary key
+        for i in (2, 3, 4):
+            self.assertEqual(cms[i][1].get_qualifier("norm"), key_fa)
+
+        # A field ancillary referenced by a cell method cannot be removed
+        # independently.
+        with self.assertRaisesRegex(
+            ValueError, "referenced by cell method construct"
+        ):
+            g.del_construct(key_fa)
+
+        for i in (2, 3, 4):
+            self.assertEqual(cms[i][1].get_qualifier("norm"), key_fa)
 
 
 if __name__ == "__main__":

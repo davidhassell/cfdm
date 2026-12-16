@@ -499,8 +499,19 @@ def resolve_pattern_5(value, variable, coord=False):
             continue
 
         if previous_ref == "axis":
+            if ref == "anomaly_wrt":
+                resolved.append(ref)
+                previous_ref = "anomaly_wrt"
+                continue
+
             resolved.append(ref)
             previous_ref = "method"
+            continue
+
+        if previous_ref == "anomaly_wrt":
+            ref = resolve_reference(ref, variable, var=True, coord=False)
+            resolved.append(ref)
+            previous_ref = "field ancillary"
             continue
 
         if previous_ref == "method":

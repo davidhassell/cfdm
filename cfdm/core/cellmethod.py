@@ -23,7 +23,12 @@ class CellMethod(abstract.Container):
     """
 
     def __init__(
-        self, axes=None, method=None, qualifiers=None, source=None, copy=True
+        self,
+        axes=None,
+        method=None,
+        qualifiers=None,
+        source=None,
+        copy=True,
     ):
         """**Initialisation**
 
@@ -76,6 +81,9 @@ class CellMethod(abstract.Container):
 
                 *Parameter example:*
                   ``qualifiers={'where': 'sea', ''over': 'ice'}``
+
+                *Parameter example:*
+                  ``qualifiers={'norm': 'fieldancillary0'}``
 
             {{init source: optional}}
 

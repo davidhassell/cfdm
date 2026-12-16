@@ -532,6 +532,18 @@ class Constructs(abstract.Container):
                             f"{cm_key!r}"
                         )
 
+            if key in self._construct_dict("field_ancillary"):
+                for cm_key, cm in self._construct_dict("cell_method").items():
+                    if key == cm.get_qualifier("norm", None):
+                        if default is None:
+                            return default
+
+                        raise ValueError(
+                            f"Can't remove field ancillary construct {key!r} "
+                            "that is referenced by cell method construct "
+                            f"{cm_key!r}"
+                        )
+
             # Remove references to the removed construct in coordinate
             # reference constructs
             coordinate_references = self._construct_dict(
@@ -547,6 +559,13 @@ class Constructs(abstract.Container):
                         coordinate_conversion.set_domain_ancillary(term, None)
 
                 ref.del_coordinate(key, None)
+
+            # Remove references to the removed construct in cell
+            # method constructs
+            for cm in self._construct_dict("cell_method").values():
+                for qualifier in ("where", "over", "norm"):
+                    if key == cm.get_qualifier(qualifier, None):
+                        cm.del_qualifier(qualifier, None)
 
         out = self._pop(key, None)
 

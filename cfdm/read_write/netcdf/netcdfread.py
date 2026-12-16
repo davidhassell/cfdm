@@ -1441,6 +1441,7 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
             "dimension_coordinate": {},
             "domain_ancillary": {},
             "domain_ancillary_key": None,
+            "field_ancillary_key": None,
             "field_ancillary": {},
             "coordinates": {},
             "bounds": {},
@@ -3296,6 +3297,9 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
         # Reset 'domain_ancillary_key'
         g["domain_ancillary_key"] = {}
 
+        # Reset 'field_ancillary_key'
+        g["field_ancillary_key"] = {}
+
         dimensions = g["variable_dimension_paths"][field_ncvar]
 
         # Set the top-level i.e. field variable conformance as a Conformance
@@ -4475,71 +4479,6 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
                     if ncvar in g["external_variables"]:
                         g["referenced_external_variables"].add(ncvar)
 
-        # ------------------------------------------------------------
-        # Add cell methods to the field
-        # ------------------------------------------------------------
-        if field and cell_methods_string is not None:
-            name_to_axis = ncdim_to_axis.copy()
-            name_to_axis.update(ncscalar_to_axis)
-
-            cell_methods = self._parse_cell_methods(
-                cell_methods_string, field_ncvar
-            )
-
-            for properties in cell_methods:
-                # Replace dimension names with domain axis keys
-                axes = properties.pop("axes")
-                for axis in axes:
-                    # As per CF Conventions 7.3. Cell Methods, cell methods may
-                    # have a standard name stored in this component 'axis'.
-                    # "In the specification of this attribute, name [from the
-                    # form "name: method"] can be a dimension of the variable,
-                    # a scalar coordinate variable, *a valid standard name*,
-                    # or the word "area"."
-
-                    # So if the 'axis' is not in name_to_axis, and isn't
-                    # "area", it must not be an axis at all but a standard
-                    # name, and should therefore be checked for validity.
-                    if axis != "area" and axis not in name_to_axis:
-                        self._check_standard_names(
-                            field_ncvar,
-                            field_ncvar,
-                            None,  # special case
-                            no_var_case=["cell_methods", axis],
-                        )
-
-                axes = [name_to_axis.get(axis, axis) for axis in axes]
-
-                # Replace variable names with construct keys
-                for qualifier in ("where", "over"):
-                    d = properties.get(qualifier)
-                    if not isinstance(d, dict):
-                        continue
-
-                    # 'd' is a dictionary that contains a netCDF
-                    # coordinate variable name, which we have to
-                    # replace with a construct identifier (such as
-                    # 'auxiliarycoordinate1'). See
-                    # `_parse_cell_methods` for details.
-                    key = ncvar_to_key.get(d["ncvar"])
-                    if key is not None:
-                        properties[qualifier] = key
-
-                method = properties.pop("method", None)
-
-                cell_method = self._create_cell_method(
-                    axes, method, properties
-                )
-                logger.detail(
-                    f"        [i] Inserting {method!r} "
-                    f"{cell_method.__class__.__name__}"
-                )  # pragma: no cover
-
-                self.implementation.set_cell_method(
-                    f, construct=cell_method, copy=False
-                )
-
-        # ------------------------------------------------------------
         # Add field ancillaries to the field
         # ------------------------------------------------------------
         if field:
@@ -4577,7 +4516,63 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
                         )
                         self._reference(ncvar, field_ncvar)
 
+                        g["field_ancillary_key"][ncvar] = key
                         ncvar_to_key[ncvar] = key
+
+        # ------------------------------------------------------------
+        # Add cell methods to the field
+        #
+        # We need to do this after adding coordinate and field
+        # ancillaries, because the cell methods may reference some of
+        # those.
+        # ------------------------------------------------------------
+        if field and cell_methods_string is not None:
+            name_to_axis = ncdim_to_axis.copy()
+            name_to_axis.update(ncscalar_to_axis)
+
+            cell_methods = self._parse_cell_methods(
+                cell_methods_string, field_ncvar, f=f
+            )
+
+            for properties in cell_methods:
+                # Replace dimension names with domain axis keys
+                axes = properties.pop("axes")
+
+                axes = [name_to_axis.get(axis, axis) for axis in axes]
+
+                # Replace variable names with construct keys
+                for qualifier in ("where", "over", "norm"):
+                    d = properties.get(qualifier)
+                    if not isinstance(d, dict):
+                        continue
+
+                    # 'd' is a dictionary that contains a netCDF
+                    # coordinate or ancillary variable name, which we
+                    # have to replace with a construct identifier
+                    # (such as 'auxiliarycoordinate1' or
+                    # `fieldancillary0'). See `_parse_cell_methods`
+                    # for details.
+                    ncvar = d["ncvar"]
+
+                    # Replace the variable name with a construct key
+                    key = ncvar_to_key.get(ncvar)
+                    if key is not None:
+                        properties[qualifier] = key
+
+                method = properties.pop("method", None)
+
+                cell_method = self._create_cell_method(
+                    axes, method, properties
+                )
+
+                logger.detail(
+                    f"        [i] Inserting {method!r} "
+                    f"{cell_method.__class__.__name__}"
+                )  # pragma: no cover
+
+                self.implementation.set_cell_method(
+                    f, construct=cell_method, copy=False
+                )
 
             # --------------------------------------------------------
             # Add extra field ancillary constructs defined by
@@ -6443,7 +6438,14 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
 
         return field_ancillary
 
-    def _parse_cell_methods(self, cell_methods_string, field_ncvar=None):
+    def _parse_cell_methods(
+        self,
+        cell_methods_string,
+        field_ncvar=None,
+        f=None,
+        ncvar=None,
+        parent_type="data",
+    ):
         """Parse a CF cell_methods string.
 
         .. versionadded:: (cfdm) 1.7.0
@@ -6451,15 +6453,35 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
         :Parameters:
 
             cell_methods_string: `str`
-                A CF cell methods string.
+                A CF-netCDF cell methods string.
 
             field_ncvar: `str`, optional
                 The netCDF name of the data variable that contains the
-                cell methods.
+                cell methods, or which references the variable that
+                contains the cell methods (see *ncvar* and
+                *parent_type*).
+
+            f: `Field`, optional
+                The field construct to which the cell methods apply.
+
+            ncvar: `str` or `None`, optional
+                The netCDF name of the parent variable that contains
+                the cell methods. If `None` (the default) then *ncvar*
+                is assumed to be the same as *field_ncvar*.
+
+                .. versionadded:: (cfdm) NEXTVERSION
+
+            parent_type: `str`, optional
+                The type of CF-netCDF variable to which that contains
+                the cell methods. Either ``'data'`` (the default) or
+                ``'norm'``.
+
+                .. versionadded:: (cfdm) NEXTVERSION
 
         :Returns:
 
             `list` of `dict`
+                The parsed cell methods.
 
         **Examples**
 
@@ -6473,8 +6495,16 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
         [{'axes': ['x'], 'method': 'mean', 'comment': 'ok', 'interval': [<Data(): 1 day>]},
          {'axes': ['grid_latitude'], 'method': 'maximum', 'where': 'sea'}]
 
+        >>> r._parse_cell_methods('y: x: mean where land (interval: 0.1 degrees) time: maximum area: anomaly_wrt air_temperature_standard_error')
+        [{'axes': ['y', 'x'], 'method': 'mean', 'where': 'land', 'interval': [<Data(): 0.1 degrees>]},
+         {'axes': ['time'], 'method': 'maximum'}, {'axes': ['area'], 'method': 'anomaly_wrt', 'norm': {'ncvar': 'air_temperature_standard_error'}},
+         {'norm': {'ncvar': 'air_temperature_standard_error'}, 'axes': ['time'], 'method': 'minimum'}]
+
         """
         import re
+
+        if ncvar is None:
+            ncvar = field_ncvar
 
         if field_ncvar:
             attribute = {field_ncvar + ":cell_methods": cell_methods_string}
@@ -6484,7 +6514,11 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
             "is incorrectly formatted",
         )
 
+        # The output parsed cell methods
         out = []
+
+        # Parsed cell methods for ancillary variables
+        norm_cms = []
 
         if not cell_methods_string:
             return out
@@ -6508,6 +6542,10 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
         climatology = False
 
         while cell_methods:
+            if norm_cms:
+                out.extend(norm_cms)
+                norm_cms = []
+
             cm = {}
 
             axes = []
@@ -6523,6 +6561,11 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
 
                 axes.append(axis)
 
+            if parent_type != "data":
+                # Designate this cell method as not applying directly
+                # to the data variable
+                cm[parent_type] = {"ncvar": ncvar}
+
             cm["axes"] = axes
 
             if not cell_methods:
@@ -6535,6 +6578,42 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
             if not cell_methods:
                 out.append(cm)
                 break
+
+            # Anomaly norm variable
+            if cm["method"] == "anomaly_wrt":
+                qualifier = "norm"
+                value = cell_methods.pop(0)
+                if value in g["field_ancillary_key"]:
+                    # 'value' is a netCDF variable name, so store it
+                    # in a dictionary. Elsewhere, this dictionary will
+                    # get converted to a field ancillary construct key
+                    # (e.g. {'ncvar':'norm'} -> 'fieldancillary0').
+                    cm[qualifier] = {"ncvar": value}
+
+                    # Parse the cell methods of the anomaly norm
+                    # variable and add them to the output list
+                    norm_cell_methods_string = g["variables"][value].attrs.get(
+                        "cell_methods"
+                    )
+                    if norm_cell_methods_string is not None:
+                        norm_cms = self._parse_cell_methods(
+                            norm_cell_methods_string,
+                            field_ncvar,
+                            ncvar=value,
+                            parent_type="norm",
+                        )
+
+                        # Remove the cell_methods property from the
+                        # norm field ancillary
+                        if ncvar in g["field_ancillary_key"]:
+                            key = g["field_ancillary_key"][ncvar]
+                            f.field_ancillary(key).del_property(
+                                "cell_methods", None
+                            )
+
+                if not cell_methods:
+                    out.append(cm)
+                    break
 
             # Climatological statistics, and statistics which apply to
             # portions of cells.
@@ -6554,8 +6633,9 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
                 ):
                     # 'value' is a netCDF variable name, so store it
                     # in a dictionary. Elsewhere, this dictionary will
-                    # get converted to a coordinate construct key (e.g.
-                    # {'ncvar':'area_types'} -> 'auxiliarycoordinate2').
+                    # get converted to a coordinate or field ancillary
+                    # construct key (e.g. 'area_types' to
+                    # 'auxiliarycoordinate2').
                     value = {"ncvar": value}
 
                 cm[qualifier] = value
@@ -6593,7 +6673,7 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
 
                             self._add_message(
                                 field_ncvar,
-                                field_ncvar,
+                                ncvar,
                                 message=incorrect_interval,
                             )
                             return []
@@ -6608,7 +6688,7 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
 
                             self._add_message(
                                 field_ncvar,
-                                field_ncvar,
+                                ncvar,
                                 message=incorrect_interval,
                                 attribute=attribute,
                             )
@@ -6638,7 +6718,7 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
 
                 self._add_message(
                     field_ncvar,
-                    field_ncvar,
+                    ncvar,
                     message=incorrect_interval,
                     attribute=attribute,
                 )
@@ -6648,6 +6728,9 @@ class NetCDFRead(IORead, FieldChecker, NetCDFCheckerMixin):
                 cm["interval"] = intervals
 
             out.append(cm)
+
+        if norm_cms:
+            out.extend(norm_cms)
 
         return out
 

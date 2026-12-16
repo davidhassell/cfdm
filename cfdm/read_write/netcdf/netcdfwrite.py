@@ -75,7 +75,7 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
 
     def cf_cell_method_qualifiers(self):
         """Cell method qualifiers."""
-        return set(("within", "where", "over", "interval", "comment"))
+        return set(("within", "where", "over", "interval", "comment", "norm"))
 
     def _createGroup(self, **kwargs):
         """Creates a new dataset group object.
@@ -291,12 +291,20 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
         :Parameters:
 
             parent:
+                The `cfdm` object (such as `Field,
+                `DimensionCoordinate`, etc) that contains properties
+                to be written to the netCDF variable as attributes..
 
             ncvar: `str`
+                The netCDF variable name.
 
             extra: `dict`, optional
+                A dictionary of extra properties to write as variable
+                attributes.
 
             omit: sequence of `str`, optional
+                Any properties of *parent* and *extra* to be omitted
+                (i.e. not written to the variable).
 
             dtype: optional
                 The data type of the variable in the netCDF file. May
@@ -308,6 +316,8 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
         :Returns:
 
             `dict`
+                The attributes that were actually written to the
+                variable.
 
         """
         # To avoid mutable default argument (an anti-pattern) of extra={}
@@ -2565,12 +2575,7 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
 
         return ncvar
 
-    def _write_field_ancillary(
-        self,
-        f,
-        key,
-        anc,
-    ):
+    def _write_field_ancillary(self, f, key, anc):
         """Write a field ancillary to the dataset.
 
         If an equal field ancillary has already been written to the
@@ -4779,7 +4784,10 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
         # Field ancillary variables
         #
         # Create the 'ancillary_variables' CF attribute and create the
-        # referenced dataset ancillary variables
+        # referenced dataset ancillary variables.
+        #
+        # These will not have any cell methods yet: cell_methods
+        # attributes, if required, will get added later.
         # ------------------------------------------------------------
         if field:
             ancillary_variables = [
@@ -4860,9 +4868,13 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
         # Cell methods
         # ------------------------------------------------------------
         if field:
+            norm_cms = {}
+
             cell_methods = self.implementation.get_cell_methods(f)
             if cell_methods:
                 coordinates = None
+                field_ancillaries = None
+                fa_key = None
 
                 # Domain axis construct keys need converting to netCDF
                 # dimension names or netCDF scalar variable names.
@@ -4881,6 +4893,8 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
                             f"qualifier: {org_cm.qualifiers()!r}"
                         )
 
+                    method = cm.get_method(None)
+
                     axes = [
                         axis_map.get(axis, axis)
                         for axis in self.implementation.get_cell_method_axes(
@@ -4889,12 +4903,39 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
                     ]
                     self.implementation.set_cell_method_axes(cm, axes)
 
+                    # Field ancillary construct keys need converting
+                    # to netCDF variable names
+                    qualifier = "norm"
+                    fa_key = cm.get_qualifier(qualifier, None)
+                    has_norm_qualifier = fa_key is not None
+                    if has_norm_qualifier:
+                        field_ancillaries = f.field_ancillaries(
+                            todict=True, cached=field_ancillaries
+                        )
+                        if fa_key not in field_ancillaries:
+                            raise ValueError(
+                                f"Can't write {org_f!r}: Cell method "
+                                f"{org_cm!r} has a missing or invalid "
+                                "field ancillary reference"
+                            )
+
+                        if method == "anomaly_wrt":
+                            value = g["key_to_ncvar"][fa_key]
+                            cm.set_qualifier(qualifier, value)
+
                     # Coordinate construct keys need converting to
                     # netCDF variable names
                     for qualifier in ("where", "over"):
                         key = cm.get_qualifier(qualifier, None)
                         if key is None:
                             continue
+
+                        if key == "??":
+                            raise ValueError(
+                                f"Can't write {org_f!r}: Cell method "
+                                f"{org_cm!r} has a missing coordinate "
+                                "reference"
+                            )
 
                         coordinates = f.coordinates(
                             todict=True, cached=coordinates
@@ -4903,9 +4944,23 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
                             value = g["key_to_ncvar"][key]
                             cm.set_qualifier(qualifier, value)
 
-                    cell_methods_strings.append(
-                        self.implementation.get_cell_method_string(cm)
-                    )
+                    if has_norm_qualifier and method not in (
+                        "anomaly_wrt",
+                        None,
+                    ):
+                        # This cell method is describing a field
+                        # ancillary that is acting as an anomaly norm
+                        # variable => Pretend that it's a cell method
+                        # of the field itself so that the string
+                        # doesn't look like '<... [...]>'.
+                        cm.del_qualifier("norm")
+                        norm_cms.setdefault(fa_key, []).append(
+                            self.implementation.get_cell_method_string(cm)
+                        )
+                    else:
+                        cell_methods_strings.append(
+                            self.implementation.get_cell_method_string(cm)
+                        )
 
                 cell_methods = " ".join(cell_methods_strings)
                 logger.info(
@@ -4914,6 +4969,16 @@ class NetCDFWrite(NetCDFMetaBlockSize, NetCDFWriteUgrid, IOWrite):
                 )  # pragma: no cover
 
                 extra["cell_methods"] = cell_methods
+
+            # --------------------------------------------------------
+            # Add cell_methods attributes to ancillary variables
+            # --------------------------------------------------------
+            for fa_key, cms in norm_cms.items():
+                cm_string = " ".join(cms)
+                self._set_attributes(
+                    attributes={"cell_methods": cm_string},
+                    ncvar=g["key_to_ncvar"][fa_key],
+                )
 
         # ------------------------------------------------------------
         # Geometry container (CF>=1.8)

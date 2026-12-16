@@ -48,20 +48,32 @@ class CellMethod(mixin.Container, core.CellMethod):
 
         Returns a CF-netCDF-like string of the cell method.
 
-        .. note:: Domain axis and coordinate contructs referenced by
-                  the cell method are specified by their construct
-                  identifiers (e.g. domainaxis2,
-                  auxiliarycooridnate1). If the intention is to use
-                  this string as a CF-netCDF cell_methods attribute
-                  then these construct identifiers will need to be
-                  replaced with netCDF dimension or variable names.
+        .. note:: Domain axis, coordinate, and field ancillary
+                  constructs are specified by their construct
+                  identifiers (e.g. domainaxis2, auxiliarycooridnate1,
+                  fieldancillary0). If the intention is to use this
+                  string as a CF-netCDF cell_methods attribute then
+                  these construct identifiers will need to be replaced
+                  with netCDF dimension or variable names.
 
         .. versionadded:: (cfdm) 1.7.0
 
         """
         out = [f"{axis}:" for axis in self.get_axes(())]
 
-        out.append(self.get_method(""))
+        anomaly_wrt = False
+
+        method = self.get_method(None)
+        if method is not None:
+            out.append(method)
+
+            # Get a field ancillary representing an anomaly norm
+            # variable
+            anomaly_wrt = method == "anomaly_wrt"
+            if anomaly_wrt:
+                norm = self.get_qualifier("norm", None)
+                if norm is not None:
+                    out.append(norm)
 
         for qualifier in ("within", "where", "over"):
             value = self.get_qualifier(qualifier, None)
@@ -87,7 +99,16 @@ class CellMethod(mixin.Container, core.CellMethod):
         elif comment is not None:
             out.append(f"({comment})")
 
-        return " ".join(out)
+        out = " ".join(out)
+
+        if not anomaly_wrt:
+            norm = self.get_qualifier("norm", None)
+            if norm is not None:
+                # Indicate that this cell method applies to a field
+                # ancillary representing an anomaly norm variable
+                out = f"<{norm}> {out}"
+
+        return out
 
     def _identities_iter(self):
         """Return all possible identities.
